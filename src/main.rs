@@ -1,3 +1,249 @@
+use std::mem::zeroed;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CAPITAL, VK_CONTROL,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, KillTimer, MSG,
+    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+};
+
+/// 可调参数
+const HOLD_MS: u32 = 300; // 长按阈值 (毫秒)
+const TIMER_ID: usize = 1; // 定时器编号
+const MAGIC: usize = 0x4843_5A43; // 自注入事件的签名
+const VK_MASK: u16 = 0xFF; // 掩码键: 未定义 VK, 用来抵消 Win/Alt 抬起的副作用
+
+// 修饰键列表
+const MODIFIERS: [u16; 8] = [
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LWIN,
+    VK_RWIN,
+];
+
+// ============ 输入注入 ============
+
+/// 状态机
+#[derive(Clone, Copy)]
+enum State {
+    Idle,
+    Pressed { down: Instant, fired: bool },
+}
+
+// 只被钩子线程访问
+static mut STATE: State = State::Idle;
+static mut CAPSLOCK_STATE: bool = false;
+// 主线程 ID, 用于 Ctrl+C 处理
+static MAIN_TID: AtomicU32 = AtomicU32::new(0);
+
+/// 构造一个键盘输入事件, up = false 按下, up = true 松开
+unsafe fn key(vk: u16, up: bool) -> INPUT {
+    let mut ki: KEYBDINPUT = zeroed(); // 初始化为零
+    ki.wVk = vk; // 设置虚拟键码
+    ki.wScan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16; // 补上扫描码, 兼容只认扫描码的程序
+    ki.dwExtraInfo = MAGIC; // 设置自注入事件的签名
+    if up {
+        ki.dwFlags |= KEYEVENTF_KEYUP;
+    }
+    if matches!(vk, VK_RMENU | VK_RCONTROL | VK_LWIN | VK_RWIN) {
+        ki.dwFlags |= KEYEVENTF_EXTENDEDKEY; // 扩展键
+    }
+    let mut input: INPUT = zeroed();
+    input.r#type = INPUT_KEYBOARD; // type 是 Rust 关键字, 所以要写 r#type
+    input.Anonymous.ki = ki; // INPUT 内部是联合体，这里选键盘分支
+    input
+}
+
+/// 批量发送
+unsafe fn send(events: &mut [INPUT]) -> bool {
+    let n = SendInput(
+        events.len() as u32,                 // 输入事件数量
+        events.as_mut_ptr(),                 // 输入时间数组指针
+        std::mem::size_of::<INPUT>() as i32, // 单个 INPUT 的字节大小
+    );
+    if n != events.len() as u32 {
+        println!(
+            "[warning] Only injected {n}/{} events. May be blocked by UIPI (please run as administrator).",
+            events.len()
+        );
+    }
+    n == events.len() as u32
+}
+
+/// 读取当前按住的修饰键并释放
+unsafe fn release_modifiers() -> Vec<u16> {
+    let held: Vec<u16> = MODIFIERS
+        .iter()
+        .copied()
+        .filter(|&vk| (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0) // 最高位 = 当前按下
+        .collect();
+    if held.is_empty() {
+        return held;
+    }
+    let mut seq: Vec<INPUT> = Vec::new();
+    seq.push(key(VK_MASK, false)); // 先按下掩码键, 抵消 Win/Alt 抬起的副作用
+    seq.push(key(VK_MASK, true)); // 再松开掩码键
+    for &vk in &held {
+        seq.push(key(vk, true)); // 松开按住的键
+    }
+    send(&mut seq);
+    held
+}
+
+/// 重新按下之前释放的修饰键
+unsafe fn restore_modifiers(held: &[u16]) {
+    if held.is_empty() {
+        return;
+    }
+    let mut seq: Vec<INPUT> = Vec::new();
+    for &vk in held.iter().rev() {
+        seq.push(key(vk, false));
+    }
+    send(&mut seq);
+}
+
+/// 短按动作: Ctrl+Space
+unsafe fn tap_ctrl_space() {
+    let held = release_modifiers();
+    let mut seq = [
+        key(VK_CONTROL, false),
+        key(VK_SPACE, false),
+        key(VK_SPACE, true),
+        key(VK_CONTROL, true),
+    ];
+    send(&mut seq);
+    restore_modifiers(&held);
+    println!("[Short Press] Sent Ctrl+Space");
+}
+
+/// 长按动作：翻转大写锁定
+unsafe fn toggle_capslock() {
+    let held = release_modifiers();
+    let mut seq = [key(VK_CAPITAL, false), key(VK_CAPITAL, true)];
+    let sent = send(&mut seq);
+    restore_modifiers(&held);
+    if sent {
+        CAPSLOCK_STATE = !CAPSLOCK_STATE;
+        println!(
+            "[Long Press] CapsLock -> {}",
+            if CAPSLOCK_STATE { "ON" } else { "OFF" }
+        );
+    }
+}
+
+// ============ 钩子回调 ============
+
+unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code < 0 {
+        return CallNextHookEx(null_mut(), code, wparam, lparam); // 规定 code < 0 必须原样放行
+    }
+    let kb = &*(lparam as *const KBDLLHOOKSTRUCT); // lparam 是指向 KBDLLHOOKSTRUCT 的指针
+    if kb.vkCode != VK_CAPITAL as u32 {
+        return CallNextHookEx(null_mut(), code, wparam, lparam); // 不是 CapsLock, 放行
+    }
+    if kb.dwExtraInfo == MAGIC {
+        return CallNextHookEx(null_mut(), code, wparam, lparam); // 自己注入的翻转，放行
+    }
+
+    match wparam as u32 {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if matches!(STATE, State::Idle) {
+                // 只在"从松到按"的第一次按下时启动计时, 硬件自动重复被忽略
+                STATE = State::Pressed {
+                    down: Instant::now(),
+                    fired: false,
+                };
+                SetTimer(null_mut(), TIMER_ID, HOLD_MS, None);
+            }
+        }
+        WM_KEYUP | WM_SYSKEYUP => {
+            KillTimer(null_mut(), TIMER_ID);
+            if let State::Pressed { down, fired } = STATE {
+                if !fired {
+                    if down.elapsed().as_millis() < HOLD_MS as u128 {
+                        tap_ctrl_space();
+                    } else {
+                        toggle_capslock(); // 定时器还没来得及跑就松手了, 按真实时长补判
+                    }
+                }
+            }
+            STATE = State::Idle;
+        }
+        _ => {}
+    }
+    1 // 拦截 CapsLock, 不让系统处理
+}
+
+/// 定时器到点 (在消息循环里被调用, 不在钩子回调里)
+unsafe fn on_timer() {
+    KillTimer(null_mut(), TIMER_ID); // 一次性定时器
+    if let State::Pressed { down, fired } = STATE {
+        if !fired {
+            toggle_capslock();
+            STATE = State::Pressed { down, fired: true }; // 标记已经触发过长按动作
+        }
+    }
+}
+
+/// Ctrl+C 处理函数: 运行在另一个线程, 所以只发一条退出消息
+unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
+    if ctrl == CTRL_C_EVENT {
+        PostThreadMessageW(MAIN_TID.load(Ordering::SeqCst), WM_QUIT, 0, 0);
+        return 1; // 让 Ctrl+C 不被系统处理, 直接退出
+    }
+    0
+}
+
+// ============ 入口 ============
 fn main() {
-    println!("Hello, world!");
+    unsafe {
+        CAPSLOCK_STATE = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
+        MAIN_TID.store(GetCurrentThreadId(), Ordering::SeqCst);
+        SetConsoleCtrlHandler(Some(on_ctrl), 1);
+
+        let hmod = GetModuleHandleW(null());
+        let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0);
+        if h.is_null() {
+            eprintln!("Failed to install keyboard hook. Please run as administrator.");
+            return;
+        }
+        println!(
+            "Started: Short press CapsLock = Ctrl+Space; Long press {HOLD_MS}ms = Toggle CapsLock. Ctrl+C = exit."
+        );
+
+        let mut msg: MSG = zeroed();
+        loop {
+            let r = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if r == -1 {
+                eprintln!("GetMessage failed.");
+                break;
+            }
+            if r == 0 {
+                break; // 收到 WM_QUIT
+            }
+            if msg.message == WM_TIMER && msg.wParam == TIMER_ID {
+                on_timer();
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        UnhookWindowsHookEx(h);
+        println!("Exited. CapsLock restored to system default.");
+    }
 }

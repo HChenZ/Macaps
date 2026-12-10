@@ -52,10 +52,10 @@ static mut CAPSLOCK_STATE: bool = false;
 static MAIN_TID: AtomicU32 = AtomicU32::new(0);
 
 /// 构造一个键盘输入事件, up = false 按下, up = true 松开
-unsafe fn key(vk: u16, up: bool) -> INPUT {
-    let mut ki: KEYBDINPUT = zeroed(); // 初始化为零
+fn key(vk: u16, up: bool) -> INPUT {
+    let mut ki: KEYBDINPUT = unsafe { zeroed() }; // 初始化为零
     ki.wVk = vk; // 设置虚拟键码
-    ki.wScan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16; // 补上扫描码, 兼容只认扫描码的程序
+    ki.wScan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 }; // 补上扫描码, 兼容只认扫描码的程序
     ki.dwExtraInfo = MAGIC; // 设置自注入事件的签名
     if up {
         ki.dwFlags |= KEYEVENTF_KEYUP;
@@ -63,19 +63,21 @@ unsafe fn key(vk: u16, up: bool) -> INPUT {
     if matches!(vk, VK_RMENU | VK_RCONTROL | VK_LWIN | VK_RWIN) {
         ki.dwFlags |= KEYEVENTF_EXTENDEDKEY; // 扩展键
     }
-    let mut input: INPUT = zeroed();
+    let mut input: INPUT = unsafe { zeroed() };
     input.r#type = INPUT_KEYBOARD; // type 是 Rust 关键字, 所以要写 r#type
     input.Anonymous.ki = ki; // INPUT 内部是联合体，这里选键盘分支
     input
 }
 
 /// 批量发送
-unsafe fn send(events: &mut [INPUT]) -> bool {
-    let n = SendInput(
-        events.len() as u32,                 // 输入事件数量
-        events.as_mut_ptr(),                 // 输入时间数组指针
-        std::mem::size_of::<INPUT>() as i32, // 单个 INPUT 的字节大小
-    );
+fn send(events: &mut [INPUT]) -> bool {
+    let n = unsafe {
+        SendInput(
+            events.len() as u32,                 // 输入事件数量
+            events.as_mut_ptr(),                 // 输入时间数组指针
+            std::mem::size_of::<INPUT>() as i32, // 单个 INPUT 的字节大小
+        )
+    };
     if n != events.len() as u32 {
         println!(
             "[warning] Only injected {n}/{} events. May be blocked by UIPI (please run as administrator).",
@@ -86,11 +88,11 @@ unsafe fn send(events: &mut [INPUT]) -> bool {
 }
 
 /// 读取当前按住的修饰键并释放
-unsafe fn release_modifiers() -> Vec<u16> {
+fn release_modifiers() -> Vec<u16> {
     let held: Vec<u16> = MODIFIERS
         .iter()
         .copied()
-        .filter(|&vk| (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0) // 最高位 = 当前按下
+        .filter(|&vk| unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }) // 最高位 = 当前按下
         .collect();
     if held.is_empty() {
         return held;
@@ -106,7 +108,7 @@ unsafe fn release_modifiers() -> Vec<u16> {
 }
 
 /// 重新按下之前释放的修饰键
-unsafe fn restore_modifiers(held: &[u16]) {
+fn restore_modifiers(held: &[u16]) {
     if held.is_empty() {
         return;
     }
@@ -118,7 +120,7 @@ unsafe fn restore_modifiers(held: &[u16]) {
 }
 
 /// 短按动作: Ctrl+Space
-unsafe fn tap_ctrl_space() {
+fn tap_ctrl_space() {
     let held = release_modifiers();
     let mut seq = [
         key(VK_CONTROL, false),
@@ -131,6 +133,7 @@ unsafe fn tap_ctrl_space() {
     println!("[Short Press] Sent Ctrl+Space");
 }
 
+/// # Safety
 /// 长按动作：翻转大写锁定
 unsafe fn toggle_capslock() {
     let held = release_modifiers();
@@ -138,10 +141,13 @@ unsafe fn toggle_capslock() {
     let sent = send(&mut seq);
     restore_modifiers(&held);
     if sent {
-        CAPSLOCK_STATE = !CAPSLOCK_STATE;
+        let caps_on = unsafe {
+            CAPSLOCK_STATE = !CAPSLOCK_STATE;
+            CAPSLOCK_STATE
+        };
         println!(
             "[Long Press] CapsLock -> {}",
-            if CAPSLOCK_STATE { "ON" } else { "OFF" }
+            if caps_on { "ON" } else { "OFF" }
         );
     }
 }
@@ -150,50 +156,55 @@ unsafe fn toggle_capslock() {
 
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code < 0 {
-        return CallNextHookEx(null_mut(), code, wparam, lparam); // 规定 code < 0 必须原样放行
+        return unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }; // 规定 code < 0 必须原样放行
     }
-    let kb = &*(lparam as *const KBDLLHOOKSTRUCT); // lparam 是指向 KBDLLHOOKSTRUCT 的指针
+    let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) }; // lparam 是指向 KBDLLHOOKSTRUCT 的指针
     if kb.vkCode != VK_CAPITAL as u32 {
-        return CallNextHookEx(null_mut(), code, wparam, lparam); // 不是 CapsLock, 放行
+        return unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }; // 不是 CapsLock, 放行
     }
     if kb.dwExtraInfo == MAGIC {
-        return CallNextHookEx(null_mut(), code, wparam, lparam); // 自己注入的翻转，放行
+        return unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }; // 自己注入的翻转，放行
     }
 
     match wparam as u32 {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if matches!(STATE, State::Idle) {
+            if unsafe { matches!(STATE, State::Idle) } {
                 // 只在"从松到按"的第一次按下时启动计时, 硬件自动重复被忽略
-                STATE = State::Pressed {
-                    down: Instant::now(),
-                    fired: false,
-                };
-                SetTimer(null_mut(), TIMER_ID, HOLD_MS, None);
+                unsafe {
+                    STATE = State::Pressed {
+                        down: Instant::now(),
+                        fired: false,
+                    };
+                    SetTimer(null_mut(), TIMER_ID, HOLD_MS, None);
+                }
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
-            KillTimer(null_mut(), TIMER_ID);
-            if let State::Pressed { down, fired } = STATE {
-                if !fired {
-                    if down.elapsed().as_millis() < HOLD_MS as u128 {
-                        tap_ctrl_space();
-                    } else {
-                        toggle_capslock(); // 定时器还没来得及跑就松手了, 按真实时长补判
-                    }
+            unsafe { KillTimer(null_mut(), TIMER_ID) };
+            if let State::Pressed { down, fired } = unsafe { STATE }
+                && !fired
+            {
+                if down.elapsed().as_millis() < HOLD_MS as u128 {
+                    tap_ctrl_space();
+                } else {
+                    unsafe { toggle_capslock() }; // 定时器还没来得及跑就松手了, 按真实时长补判
                 }
             }
-            STATE = State::Idle;
+            unsafe { STATE = State::Idle };
         }
         _ => {}
     }
     1 // 拦截 CapsLock, 不让系统处理
 }
 
+/// # Safety
 /// 定时器到点 (在消息循环里被调用, 不在钩子回调里)
 unsafe fn on_timer() {
-    KillTimer(null_mut(), TIMER_ID); // 一次性定时器
-    if let State::Pressed { down, fired } = STATE {
-        if !fired {
+    unsafe { KillTimer(null_mut(), TIMER_ID) }; // 一次性定时器
+    if let State::Pressed { down, fired } = unsafe { STATE }
+        && !fired
+    {
+        unsafe {
             toggle_capslock();
             STATE = State::Pressed { down, fired: true }; // 标记已经触发过长按动作
         }
@@ -203,7 +214,7 @@ unsafe fn on_timer() {
 /// Ctrl+C 处理函数: 运行在另一个线程, 所以只发一条退出消息
 unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
     if ctrl == CTRL_C_EVENT {
-        PostThreadMessageW(MAIN_TID.load(Ordering::SeqCst), WM_QUIT, 0, 0);
+        unsafe { PostThreadMessageW(MAIN_TID.load(Ordering::SeqCst), WM_QUIT, 0, 0) };
         return 1; // 让 Ctrl+C 不被系统处理, 直接退出
     }
     0

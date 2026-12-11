@@ -1,4 +1,5 @@
 mod logging;
+mod tray;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -225,6 +226,17 @@ unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
 // ============ 入口 ============
 fn main() {
     let _guard = logging::init_logging();
+
+    let tray = match tray::Tray::new_tray() {
+        Ok(tray) => tray,
+        Err(error) => {
+            tracing::error!("Failed to initialize tray: {error}");
+            return;
+        }
+    };
+
+    let mut restart_requested = false;
+
     unsafe {
         CAPSLOCK_STATE = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
         MAIN_TID.store(GetCurrentThreadId(), Ordering::SeqCst);
@@ -255,9 +267,42 @@ fn main() {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+
+            match tray.poll_action() {
+                Some(tray::TrayAction::Restart) => {
+                    restart_requested = true;
+                    break;
+                }
+                Some(tray::TrayAction::Exit) => {
+                    break;
+                }
+                None => {}
+            }
         }
 
         UnhookWindowsHookEx(h);
         tracing::info!("Exited. CapsLock restored to system default.");
+
+        if restart_requested {
+            let exe = match std::env::current_exe() {
+                Ok(path) => path,
+                Err(error) => {
+                    tracing::error!("Failed to locate the current executable: {error}");
+                    return;
+                }
+            };
+
+            match std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .spawn()
+            {
+                Ok(_child) => {
+                    tracing::info!("Restart process launched");
+                }
+                Err(error) => {
+                    tracing::error!("Failed to restart the application: {error}");
+                }
+            }
+        }
     }
 }

@@ -1,3 +1,5 @@
+mod logging;
+
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -79,8 +81,8 @@ fn send(events: &mut [INPUT]) -> bool {
         )
     };
     if n != events.len() as u32 {
-        println!(
-            "[warning] Only injected {n}/{} events. May be blocked by UIPI (please run as administrator).",
+        tracing::warn!(
+            "Only injected {n}/{} events. May be blocked by UIPI (please run as administrator).",
             events.len()
         );
     }
@@ -130,7 +132,7 @@ fn tap_ctrl_space() {
     ];
     send(&mut seq);
     restore_modifiers(&held);
-    println!("[Short Press] Sent Ctrl+Space");
+    tracing::info!("[Short Press] Sent Ctrl+Space");
 }
 
 /// # Safety
@@ -145,10 +147,10 @@ unsafe fn toggle_capslock() {
             CAPSLOCK_STATE = !CAPSLOCK_STATE;
             CAPSLOCK_STATE
         };
-        println!(
+        tracing::info!(
             "[Long Press] CapsLock -> {}",
             if caps_on { "ON" } else { "OFF" }
-        );
+        )
     }
 }
 
@@ -222,6 +224,7 @@ unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
 
 // ============ 入口 ============
 fn main() {
+    let _guard = logging::init_logging();
     unsafe {
         CAPSLOCK_STATE = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
         MAIN_TID.store(GetCurrentThreadId(), Ordering::SeqCst);
@@ -230,10 +233,10 @@ fn main() {
         let hmod = GetModuleHandleW(null());
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0);
         if h.is_null() {
-            eprintln!("Failed to install keyboard hook. Please run as administrator.");
+            tracing::error!("Failed to install keyboard hook. Please run as administrator.");
             return;
         }
-        println!(
+        tracing::info!(
             "Started: Short press CapsLock = Ctrl+Space; Long press {HOLD_MS}ms = Toggle CapsLock. Ctrl+C = exit."
         );
 
@@ -241,7 +244,7 @@ fn main() {
         loop {
             let r = GetMessageW(&mut msg, null_mut(), 0, 0);
             if r == -1 {
-                eprintln!("GetMessage failed.");
+                tracing::error!("GetMessage failed.");
                 break;
             }
             if r == 0 {
@@ -255,6 +258,6 @@ fn main() {
         }
 
         UnhookWindowsHookEx(h);
-        println!("Exited. CapsLock restored to system default.");
+        tracing::info!("Exited. CapsLock restored to system default.");
     }
 }

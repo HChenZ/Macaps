@@ -40,8 +40,6 @@ const MODIFIERS: [u16; 8] = [
     VK_RWIN,
 ];
 
-// ============ 输入注入 ============
-
 /// 状态机
 #[derive(Clone, Copy)]
 enum State {
@@ -156,8 +154,7 @@ unsafe fn toggle_capslock() {
     }
 }
 
-// ============ 钩子回调 ============
-
+/// 钩子回调
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code < 0 {
         return unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }; // 规定 code < 0 必须原样放行
@@ -208,7 +205,6 @@ unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
     0
 }
 
-// ============ 入口 ============
 fn main() {
     let _guard = logging::init_logging();
 

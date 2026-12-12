@@ -6,7 +6,10 @@ edition = "2024"
 [dependencies]
 tracing = "0.1"
 tracing-appender = "0.2"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = [
+    "env-filter",
+    "local-time",
+] }
 tray-icon = "0.1"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",

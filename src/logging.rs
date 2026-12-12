@@ -27,6 +27,7 @@ pub fn init_logging() -> WorkerGuard {
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with(
             fmt::layer()
+                .with_timer(fmt::time::LocalTime::rfc_3339())
                 .with_writer(non_blocking)
                 .with_file(true)
                 .with_line_number(true)

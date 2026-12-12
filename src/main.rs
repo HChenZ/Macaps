@@ -4,26 +4,27 @@ mod tray;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WAIT_FAILED, WPARAM};
 use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CAPITAL, VK_CONTROL,
     VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, KillTimer, MSG,
-    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    CallNextHookEx, DispatchMessageW, KBDLLHOOKSTRUCT, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// 可调参数
 const HOLD_MS: u32 = 300; // 长按阈值 (毫秒)
-const TIMER_ID: usize = 1; // 定时器编号
+const HOLD: Duration = Duration::from_millis(HOLD_MS as u64); // 长按阈值 (Duration)
 const MAGIC: usize = 0x4843_5A43; // 自注入事件的签名
 const VK_MASK: u16 = 0xFF; // 掩码键: 未定义 VK, 用来抵消 Win/Alt 抬起的副作用
 
@@ -178,12 +179,10 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                         down: Instant::now(),
                         fired: false,
                     };
-                    SetTimer(null_mut(), TIMER_ID, HOLD_MS, None);
                 }
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
-            unsafe { KillTimer(null_mut(), TIMER_ID) };
             if let State::Pressed { down, fired } = unsafe { STATE }
                 && !fired
             {
@@ -198,20 +197,6 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         _ => {}
     }
     1 // 拦截 CapsLock, 不让系统处理
-}
-
-/// # Safety
-/// 定时器到点 (在消息循环里被调用, 不在钩子回调里)
-unsafe fn on_timer() {
-    unsafe { KillTimer(null_mut(), TIMER_ID) }; // 一次性定时器
-    if let State::Pressed { down, fired } = unsafe { STATE }
-        && !fired
-    {
-        unsafe {
-            toggle_capslock();
-            STATE = State::Pressed { down, fired: true }; // 标记已经触发过长按动作
-        }
-    }
 }
 
 /// Ctrl+C 处理函数: 运行在另一个线程, 所以只发一条退出消息
@@ -253,30 +238,44 @@ fn main() {
         );
 
         let mut msg: MSG = zeroed();
-        loop {
-            let r = GetMessageW(&mut msg, null_mut(), 0, 0);
-            if r == -1 {
-                tracing::error!("GetMessage failed.");
-                break;
+        'run: loop {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    break 'run; // 收到 WM_QUIT, 退出
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
-            if r == 0 {
-                break; // 收到 WM_QUIT
+
+            if let State::Pressed { down, fired: false } = STATE
+                && down.elapsed() >= HOLD
+            {
+                toggle_capslock();
+                STATE = State::Pressed { down, fired: true };
             }
-            if msg.message == WM_TIMER && msg.wParam == TIMER_ID {
-                on_timer();
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
 
             match tray.poll_action() {
                 Some(tray::TrayAction::Restart) => {
                     restart_requested = true;
-                    break;
+                    break 'run;
                 }
                 Some(tray::TrayAction::Exit) => {
-                    break;
+                    break 'run;
                 }
                 None => {}
+            }
+
+            let timeout = match STATE {
+                State::Pressed { down, fired: false } => {
+                    HOLD.saturating_sub(down.elapsed()).as_millis() as u32
+                }
+                _ => INFINITE,
+            };
+            let wait =
+                MsgWaitForMultipleObjectsEx(0, null(), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if wait == WAIT_FAILED {
+                tracing::error!("MsgWaitForMultipleObjectsEx failed.");
+                break 'run;
             }
         }
 

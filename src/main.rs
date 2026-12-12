@@ -1,3 +1,4 @@
+mod autostart;
 mod logging;
 mod tray;
 
@@ -208,7 +209,15 @@ unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
 fn main() {
     let _guard = logging::init_logging();
 
-    let tray = match tray::Tray::new_tray() {
+    let autostart_enabled = match autostart::is_autostart() {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            tracing::warn!("Failed to read autostart state: {error}");
+            false
+        }
+    };
+
+    let tray = match tray::Tray::new_tray(autostart_enabled) {
         Ok(tray) => tray,
         Err(error) => {
             tracing::error!("Failed to initialize tray: {error}");
@@ -251,6 +260,31 @@ fn main() {
             }
 
             match tray.poll_action() {
+                Some(tray::TrayAction::Autostart) => {
+                    let desired = tray.autostart_checked();
+
+                    match autostart::set_autostart(desired) {
+                        Ok(()) => {
+                            tracing::info!(
+                                "Autostart {}",
+                                if desired { "enabled" } else { "disabled" }
+                            );
+                        }
+                        Err(error) => {
+                            tracing::error!("Failed to update autostart: {error}");
+                        }
+                    }
+
+                    // muda 在 Windows 上会自动翻转勾选状态, 这里再以注册表真实状态为准同步一次
+                    match autostart::is_autostart() {
+                        Ok(actual) => tray.set_autostart_checked(actual),
+                        Err(error) => {
+                            tracing::warn!("Failed to verify autostart state: {error}");
+                            tray.set_autostart_checked(!desired);
+                        }
+                    }
+                }
+
                 Some(tray::TrayAction::Restart) => {
                     restart_requested = true;
                     break 'run;

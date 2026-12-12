@@ -1,31 +1,40 @@
 use std::error::Error;
+use tray_icon::Icon;
 use tray_icon::TrayIconBuilder;
-use tray_icon::icon::Icon;
-use tray_icon::menu::{Menu, MenuItem, menu_event_receiver};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
+    Autostart,
     Restart,
     Exit,
 }
 
 pub struct Tray {
-    _icon: tray_icon::TrayIcon, // 托盘图标及其运行状态
-    restart_item_id: u32,       // "Restart" 菜单项 ID
-    exit_item_id: u32,          // "Exit" 菜单项 ID
+    _icon: tray_icon::TrayIcon,    // 托盘图标及其运行状态
+    autostart_item: CheckMenuItem, // "Autostart" 菜单项
+    autostart_item_id: MenuId,     // "Autostart" 菜单项 ID
+    restart_item_id: MenuId,       // "Restart" 菜单项 ID
+    exit_item_id: MenuId,          // "Exit" 菜单项 ID
 }
 
 impl Tray {
-    pub fn new_tray() -> Result<Self, Box<dyn Error>> {
+    pub fn new_tray(autostart_enabled: bool) -> Result<Self, Box<dyn Error>> {
+        let autostart_item =
+            CheckMenuItem::new("Start up automatically", true, autostart_enabled, None);
+        let separator = PredefinedMenuItem::separator();
         let restart_item = MenuItem::new("Restart", true, None);
         let exit_item = MenuItem::new("Exit", true, None);
 
-        let restart_item_id = restart_item.id();
-        let exit_item_id = exit_item.id();
+        let autostart_item_id = autostart_item.id().clone();
+        let restart_item_id = restart_item.id().clone();
+        let exit_item_id = exit_item.id().clone();
 
         let menu = Menu::new();
-        menu.append(&restart_item);
-        menu.append(&exit_item);
+        menu.append(&autostart_item)?;
+        menu.append(&separator)?;
+        menu.append(&restart_item)?;
+        menu.append(&exit_item)?;
 
         let icon_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets")
@@ -41,18 +50,32 @@ impl Tray {
 
         Ok(Self {
             _icon: tray_icon,
+            autostart_item,
+            autostart_item_id,
             restart_item_id,
             exit_item_id,
         })
     }
 
+    pub fn autostart_checked(&self) -> bool {
+        self.autostart_item.is_checked()
+    }
+
+    pub fn set_autostart_checked(&self, checked: bool) {
+        self.autostart_item.set_checked(checked);
+    }
+
     pub fn poll_action(&self) -> Option<TrayAction> {
-        while let Ok(event) = menu_event_receiver().try_recv() {
-            if event.id == self.restart_item_id {
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id() == &self.autostart_item_id {
+                return Some(TrayAction::Autostart);
+            }
+
+            if event.id() == &self.restart_item_id {
                 return Some(TrayAction::Restart);
             }
 
-            if event.id == self.exit_item_id {
+            if event.id() == &self.exit_item_id {
                 return Some(TrayAction::Exit);
             }
         }

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
+use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_appender::{non_blocking, non_blocking::WorkerGuard};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 fn log_dir() -> PathBuf {
@@ -21,7 +21,10 @@ pub fn init_logging() -> WorkerGuard {
         .build(&log_directory)
         .expect("Failed to initialize log file appender.");
 
-    let (non_blocking, _guard) = non_blocking(file_appender);
+    let (non_blocking, _guard) = NonBlockingBuilder::default()
+        .buffered_lines_limit(1024) // 32KB
+        .thread_name("macaps-log")
+        .finish(file_appender);
 
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")))

@@ -24,7 +24,7 @@ pub fn init_logging() -> WorkerGuard {
     let (non_blocking, _guard) = non_blocking(file_appender);
 
     tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")))
         .with(
             fmt::layer()
                 .with_timer(fmt::time::LocalTime::rfc_3339())

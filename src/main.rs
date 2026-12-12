@@ -1,16 +1,16 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod autostart;
 mod logging;
 mod tray;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WAIT_FAILED, WPARAM};
-use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
+use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CAPITAL, VK_CONTROL,
@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, KBDLLHOOKSTRUCT, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
     WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -51,8 +51,6 @@ enum State {
 // 只被钩子线程访问
 static mut STATE: State = State::Idle;
 static mut CAPSLOCK_STATE: bool = false;
-// 主线程 ID, 用于 Ctrl+C 处理
-static MAIN_TID: AtomicU32 = AtomicU32::new(0);
 
 /// 构造一个键盘输入事件, up = false 按下, up = true 松开
 fn key(vk: u16, up: bool) -> INPUT {
@@ -197,22 +195,13 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     1 // 拦截 CapsLock, 不让系统处理
 }
 
-/// Ctrl+C 处理函数: 运行在另一个线程, 所以只发一条退出消息
-unsafe extern "system" fn on_ctrl(ctrl: u32) -> i32 {
-    if ctrl == CTRL_C_EVENT {
-        unsafe { PostThreadMessageW(MAIN_TID.load(Ordering::SeqCst), WM_QUIT, 0, 0) };
-        return 1; // 让 Ctrl+C 不被系统处理, 直接退出
-    }
-    0
-}
-
 fn main() {
     let _guard = logging::init_logging();
 
-    let autostart_enabled = match autostart::is_autostart() {
+    let autostart_enabled = match autostart::sync_autostart() {
         Ok(enabled) => enabled,
         Err(error) => {
-            tracing::warn!("Failed to read autostart state: {error}");
+            tracing::warn!("Failed to synchronize autostart state: {error}");
             false
         }
     };
@@ -229,8 +218,6 @@ fn main() {
 
     unsafe {
         CAPSLOCK_STATE = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
-        MAIN_TID.store(GetCurrentThreadId(), Ordering::SeqCst);
-        SetConsoleCtrlHandler(Some(on_ctrl), 1);
 
         let hmod = GetModuleHandleW(null());
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0);
@@ -239,7 +226,7 @@ fn main() {
             return;
         }
         tracing::info!(
-            "Started: Short press CapsLock = Ctrl+Space; Long press {HOLD_MS}ms = Toggle CapsLock. Ctrl+C = exit."
+            "Started: Short press CapsLock = Ctrl+Space; Long press {HOLD_MS}ms = Toggle CapsLock."
         );
 
         let mut msg: MSG = zeroed();

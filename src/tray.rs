@@ -36,11 +36,7 @@ impl Tray {
         menu.append(&restart_item)?;
         menu.append(&exit_item)?;
 
-        let icon_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets")
-            .join("macaps.ico");
-
-        let icon = Icon::from_path(icon_path, Some((32, 32)))?;
+        let icon = Icon::from_resource(1, None)?;
 
         let tray_icon = TrayIconBuilder::new()
             .with_tooltip("Macaps") // 鼠标悬停提示

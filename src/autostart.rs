@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -12,6 +13,55 @@ const VALUE_NAME: &str = "Macaps";
 
 /// 查询当前程序是否已注册为开机自启动
 pub fn is_autostart() -> Result<bool, Box<dyn Error>> {
+    let Some(registered) = registered_exe()? else {
+        return Ok(false);
+    };
+
+    let current = std::env::current_exe()?;
+    Ok(same_path(&registered, &current))
+}
+
+/// 启动时同步自启动状态
+///
+/// - 没有注册项: 返回 false
+/// - 注册项指向当前程序: 返回 true
+/// - 注册项指向另一个仍然存在的副本: 保持不动, 返回 false
+/// - 注册项指向的旧位置已不存在: 自动改写为当前路径, 返回 true
+pub fn sync_autostart() -> Result<bool, Box<dyn Error>> {
+    let Some(registered) = registered_exe()? else {
+        return Ok(false);
+    };
+
+    let current = std::env::current_exe()?;
+    if same_path(&registered, &current) {
+        return Ok(true);
+    }
+
+    // 另一份副本仍在使用该自启动项, 不要抢占。
+    if registered.exists() {
+        return Ok(false);
+    }
+
+    // 旧位置已经不存在, 说明文件夹被移动或删除, 自动修复。
+    enable_autostart()?;
+    tracing::info!(
+        "Autostart updated to new location: \"{}\"",
+        current.display()
+    );
+    Ok(true)
+}
+
+/// 开启或关闭开机自启动
+pub fn set_autostart(enabled: bool) -> Result<(), Box<dyn Error>> {
+    if enabled {
+        enable_autostart()
+    } else {
+        disable_autostart()
+    }
+}
+
+/// 读取注册表中登记的自启动可执行文件路径
+fn registered_exe() -> Result<Option<PathBuf>, Box<dyn Error>> {
     let run_key = wide(RUN_KEY);
     let value_name = wide(VALUE_NAME);
 
@@ -29,14 +79,14 @@ pub fn is_autostart() -> Result<bool, Box<dyn Error>> {
     };
 
     if status == ERROR_FILE_NOT_FOUND {
-        return Ok(false); // 未注册
+        return Ok(None); // 未注册
     }
 
     if status != ERROR_SUCCESS {
         return Err(registry_error("Query autostart value size", status)); // 查询失败
     }
 
-    let mut buffer = vec![0u16; (size as usize + 1) / 2];
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
     let mut buffer_bytes = buffer.len() as u32 * 2;
     let status = unsafe {
         RegGetValueW(
@@ -50,6 +100,10 @@ pub fn is_autostart() -> Result<bool, Box<dyn Error>> {
         )
     };
 
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+
     if status != ERROR_SUCCESS {
         return Err(registry_error("Query autostart value", status));
     }
@@ -61,28 +115,13 @@ pub fn is_autostart() -> Result<bool, Box<dyn Error>> {
         .unwrap_or(units);
     let value = String::from_utf16_lossy(&buffer[..end]);
 
-    let Some(registered) = first_token(&value) else {
-        return Ok(false);
-    };
-
-    let current = std::env::current_exe()?;
-    let current = current.as_os_str().to_string_lossy();
-    Ok(registered.eq_ignore_ascii_case(current.as_ref()))
-}
-
-/// 开启或关闭开机自启动
-pub fn set_autostart(enabled: bool) -> Result<(), Box<dyn Error>> {
-    if enabled {
-        enable_autostart()
-    } else {
-        disable_autostart()
-    }
+    Ok(first_token(&value).map(PathBuf::from))
 }
 
 fn enable_autostart() -> Result<(), Box<dyn Error>> {
     let exe = std::env::current_exe()?;
 
-    // // Run 键的值是一条命令行, 路径含空格时必须加引号
+    // Run 键的值是一条命令行, 路径含空格时必须加引号
     let mut data = Vec::new();
     data.push(b'"' as u16);
     data.extend(exe.as_os_str().encode_wide());
@@ -146,6 +185,13 @@ fn first_token(value: &str) -> Option<&str> {
     }
 
     Some(value)
+}
+
+/// Windows 路径不区分大小写
+fn same_path(left: &Path, right: &Path) -> bool {
+    let left = left.as_os_str().to_string_lossy();
+    let right = right.as_os_str().to_string_lossy();
+    left.eq_ignore_ascii_case(right.as_ref())
 }
 
 fn wide(value: &str) -> Vec<u16> {

@@ -13,6 +13,7 @@ tracing-subscriber = { version = "0.3", features = [
 tray-icon = "0.28"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_LibraryLoader",

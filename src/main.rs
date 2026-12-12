@@ -2,6 +2,7 @@
 
 mod autostart;
 mod logging;
+mod single_instance;
 mod tray;
 
 use std::mem::zeroed;
@@ -18,9 +19,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, KBDLLHOOKSTRUCT, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// 可调参数
@@ -196,7 +197,21 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 }
 
 fn main() {
+    let instance = single_instance::acquire_single_instance();
+
     let _guard = logging::init_logging();
+
+    let _single_instance = match instance {
+        Ok(Some(_guard)) => Some(_guard),
+        Ok(None) => {
+            tracing::info!("Another instance is already running. Exiting.");
+            return;
+        }
+        Err(error) => {
+            tracing::error!("Failed to acquire single instance: {error}");
+            return;
+        }
+    };
 
     let autostart_enabled = match autostart::sync_autostart() {
         Ok(enabled) => enabled,

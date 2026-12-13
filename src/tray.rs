@@ -1,6 +1,7 @@
 use std::error::Error;
 use tray_icon::Icon;
 use tray_icon::TrayIconBuilder;
+use tray_icon::TrayIconEvent;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub struct Tray {
 
 impl Tray {
     pub fn new_tray(autostart_enabled: bool) -> Result<Self, Box<dyn Error>> {
+        TrayIconEvent::set_event_handler(Some(|_: TrayIconEvent| {}));
+
         let autostart_item =
             CheckMenuItem::new("Start up automatically", true, autostart_enabled, None);
         let autostart_separator = PredefinedMenuItem::separator();

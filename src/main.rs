@@ -287,6 +287,16 @@ fn main() {
                     }
                 }
 
+                Some(tray::TrayAction::OpenLogFolder) => {
+                    match std::process::Command::new("explorer.exe")
+                        .arg(logging::log_dir())
+                        .spawn()
+                    {
+                        Ok(_) => tracing::info!("Opened log folder"),
+                        Err(error) => tracing::error!("Failed to open log folder: {error}"),
+                    }
+                }
+
                 Some(tray::TrayAction::Restart) => {
                     restart_requested = true;
                     break 'run;

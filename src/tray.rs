@@ -6,33 +6,40 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Autostart,
+    OpenLogFolder,
     Restart,
     Exit,
 }
 
 pub struct Tray {
-    _icon: tray_icon::TrayIcon,    // 托盘图标及其运行状态
-    autostart_item: CheckMenuItem, // "Autostart" 菜单项
-    autostart_item_id: MenuId,     // "Autostart" 菜单项 ID
-    restart_item_id: MenuId,       // "Restart" 菜单项 ID
-    exit_item_id: MenuId,          // "Exit" 菜单项 ID
+    _icon: tray_icon::TrayIcon,       // 托盘图标及其运行状态
+    autostart_item: CheckMenuItem,    // "Autostart" 菜单项
+    autostart_item_id: MenuId,        // "Autostart" 菜单项 ID
+    open_log_folder_item_id: MenuId, // "Open Log Folder" 菜单项 ID
+    restart_item_id: MenuId,          // "Restart" 菜单项 ID
+    exit_item_id: MenuId,             // "Exit" 菜单项 ID
 }
 
 impl Tray {
     pub fn new_tray(autostart_enabled: bool) -> Result<Self, Box<dyn Error>> {
         let autostart_item =
             CheckMenuItem::new("Start up automatically", true, autostart_enabled, None);
-        let separator = PredefinedMenuItem::separator();
+        let autostart_separator = PredefinedMenuItem::separator();
+        let open_log_folder_item = MenuItem::new("Open Log Folder", true, None);
+        let open_log_folder_separator = PredefinedMenuItem::separator();
         let restart_item = MenuItem::new("Restart", true, None);
         let exit_item = MenuItem::new("Exit", true, None);
 
         let autostart_item_id = autostart_item.id().clone();
+        let open_log_folder_item_id = open_log_folder_item.id().clone();
         let restart_item_id = restart_item.id().clone();
         let exit_item_id = exit_item.id().clone();
 
         let menu = Menu::new();
         menu.append(&autostart_item)?;
-        menu.append(&separator)?;
+        menu.append(&autostart_separator)?;
+        menu.append(&open_log_folder_item)?;
+        menu.append(&open_log_folder_separator)?;
         menu.append(&restart_item)?;
         menu.append(&exit_item)?;
 
@@ -48,6 +55,7 @@ impl Tray {
             _icon: tray_icon,
             autostart_item,
             autostart_item_id,
+            open_log_folder_item_id,
             restart_item_id,
             exit_item_id,
         })
@@ -65,6 +73,10 @@ impl Tray {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id() == &self.autostart_item_id {
                 return Some(TrayAction::Autostart);
+            }
+
+            if event.id() == &self.open_log_folder_item_id {
+                return Some(TrayAction::OpenLogFolder);
             }
 
             if event.id() == &self.restart_item_id {

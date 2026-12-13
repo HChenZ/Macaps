@@ -3,7 +3,7 @@ use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
-fn log_dir() -> PathBuf {
+pub fn log_dir() -> PathBuf {
     let local_app_data =
         std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA environment variable not found.");
     PathBuf::from(local_app_data).join("macaps").join("logs")

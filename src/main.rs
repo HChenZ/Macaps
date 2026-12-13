@@ -333,6 +333,9 @@ fn main() {
                 }
             };
 
+            drop(tray);
+            drop(_single_instance);
+
             match std::process::Command::new(exe)
                 .args(std::env::args_os().skip(1))
                 .spawn()

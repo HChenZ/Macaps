@@ -13,12 +13,12 @@ pub enum TrayAction {
 }
 
 pub struct Tray {
-    _icon: tray_icon::TrayIcon,       // 托盘图标及其运行状态
-    autostart_item: CheckMenuItem,    // "Autostart" 菜单项
-    autostart_item_id: MenuId,        // "Autostart" 菜单项 ID
+    _icon: tray_icon::TrayIcon,      // 托盘图标及其运行状态
+    autostart_item: CheckMenuItem,   // "Autostart" 菜单项
+    autostart_item_id: MenuId,       // "Autostart" 菜单项 ID
     open_log_folder_item_id: MenuId, // "Open Log Folder" 菜单项 ID
-    restart_item_id: MenuId,          // "Restart" 菜单项 ID
-    exit_item_id: MenuId,             // "Exit" 菜单项 ID
+    restart_item_id: MenuId,         // "Restart" 菜单项 ID
+    exit_item_id: MenuId,            // "Exit" 菜单项 ID
 }
 
 impl Tray {

@@ -2,6 +2,7 @@
 
 mod autostart;
 mod logging;
+mod settings;
 mod single_instance;
 mod tray;
 
@@ -24,9 +25,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+use settings::LongPressThreshold;
+
 /// 可调参数
-const HOLD_MS: u32 = 300; // 长按阈值 (毫秒)
-const HOLD: Duration = Duration::from_millis(HOLD_MS as u64); // 长按阈值 (Duration)
+static mut HOLD_MS: u32 = LongPressThreshold::DEFAULT.as_millis(); // 长按阈值 (毫秒)
 const MAGIC: usize = 0x4843_5A43; // 自注入事件的签名
 const VK_MASK: u16 = 0xFF; // 掩码键: 未定义 VK, 用来抵消 Win/Alt 抬起的副作用
 
@@ -46,7 +48,11 @@ const MODIFIERS: [u16; 8] = [
 #[derive(Clone, Copy)]
 enum State {
     Idle,
-    Pressed { down: Instant, fired: bool },
+    Pressed {
+        down: Instant,
+        fired: bool,
+        threshold_ms: u32,
+    },
 }
 
 // 只被钩子线程访问
@@ -171,19 +177,25 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if unsafe { matches!(STATE, State::Idle) } {
                 // 只在"从松到按"的第一次按下时启动计时, 硬件自动重复被忽略
+                let threshold_ms = unsafe { HOLD_MS };
                 unsafe {
                     STATE = State::Pressed {
                         down: Instant::now(),
                         fired: false,
+                        threshold_ms,
                     };
                 }
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
-            if let State::Pressed { down, fired } = unsafe { STATE }
+            if let State::Pressed {
+                down,
+                fired,
+                threshold_ms,
+            } = unsafe { STATE }
                 && !fired
             {
-                if down.elapsed().as_millis() < HOLD_MS as u128 {
+                if down.elapsed().as_millis() < threshold_ms as u128 {
                     tap_ctrl_space();
                 } else {
                     unsafe { toggle_capslock() }; // 定时器还没来得及跑就松手了, 按真实时长补判
@@ -221,7 +233,9 @@ fn main() {
         }
     };
 
-    let tray = match tray::Tray::new_tray(autostart_enabled) {
+    let mut hold_threshold = settings::load_long_press_threshold();
+
+    let tray = match tray::Tray::new_tray(autostart_enabled, hold_threshold) {
         Ok(tray) => tray,
         Err(error) => {
             tracing::error!("Failed to initialize tray: {error}");
@@ -234,6 +248,8 @@ fn main() {
     unsafe {
         CAPSLOCK_STATE = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
 
+        HOLD_MS = hold_threshold.as_millis();
+
         let hmod = GetModuleHandleW(null());
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0);
         if h.is_null() {
@@ -241,7 +257,8 @@ fn main() {
             return;
         }
         tracing::info!(
-            "Started: Short press CapsLock = Ctrl+Space; Long press {HOLD_MS}ms = Toggle CapsLock."
+            "Started: Short press CapsLock = Ctrl+Space; Long press {}ms = Toggle CapsLock.",
+            hold_threshold.as_millis()
         );
 
         let mut msg: MSG = zeroed();
@@ -254,11 +271,19 @@ fn main() {
                 DispatchMessageW(&msg);
             }
 
-            if let State::Pressed { down, fired: false } = STATE
-                && down.elapsed() >= HOLD
+            if let State::Pressed {
+                down,
+                fired: false,
+                threshold_ms,
+            } = STATE
+                && down.elapsed() >= Duration::from_millis(threshold_ms as u64)
             {
                 toggle_capslock();
-                STATE = State::Pressed { down, fired: true };
+                STATE = State::Pressed {
+                    down,
+                    fired: true,
+                    threshold_ms,
+                };
             }
 
             match tray.poll_action() {
@@ -297,6 +322,25 @@ fn main() {
                     }
                 }
 
+                Some(tray::TrayAction::SetLongPressThreshold(threshold)) => {
+                    match settings::save_long_press_threshold(threshold) {
+                        Ok(()) => {
+                            hold_threshold = threshold;
+                            HOLD_MS = threshold.as_millis();
+                            tray.set_long_press_threshold_checked(hold_threshold);
+
+                            tracing::info!(
+                                "Long press threshold set to {}ms",
+                                hold_threshold.as_millis()
+                            );
+                        }
+                        Err(error) => {
+                            tracing::error!("Failed to save long press threshold: {error}");
+                            tray.set_long_press_threshold_checked(hold_threshold);
+                        }
+                    }
+                }
+
                 Some(tray::TrayAction::Restart) => {
                     restart_requested = true;
                     break 'run;
@@ -308,9 +352,13 @@ fn main() {
             }
 
             let timeout = match STATE {
-                State::Pressed { down, fired: false } => {
-                    HOLD.saturating_sub(down.elapsed()).as_millis() as u32
-                }
+                State::Pressed {
+                    down,
+                    fired: false,
+                    threshold_ms,
+                } => Duration::from_millis(threshold_ms as u64)
+                    .saturating_sub(down.elapsed())
+                    .as_millis() as u32,
                 _ => INFINITE,
             };
             let wait =

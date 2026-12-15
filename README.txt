@@ -1,10 +1,12 @@
-Macaps-0.1.0
+Macaps-0.1.1
 ============
 
 Macaps 是一款 Windows 工具，用于扩展 CapsLock 键的按键功能：
 
 - 短按 CapsLock：发送 Ctrl+Space
-- 长按 CapsLock（超过 300 毫秒）：切换系统的大写锁定状态
+- 长按 CapsLock：达到设定的时间阈值后切换系统的大写锁定状态
+
+长按阈值默认为 300 毫秒，可在托盘菜单中调整为 250、300、350 或 400 毫秒。
 
 运行时，Macaps 会在 Windows 系统托盘中显示图标，不会占用任务栏主窗口。
 
@@ -28,6 +30,10 @@ Macaps 是一款 Windows 工具，用于扩展 CapsLock 键的按键功能：
 
 - Open Log Folder
   打开当前用户的 Macaps 日志文件夹。
+
+- Long Press Threshold
+  调整长按 CapsLock 所需的时间，可选择 250、300、350 或 400 毫秒。
+  默认值为 300 毫秒；选择后立即生效并保存。
 
 - Restart
   退出并重新启动 Macaps。
@@ -58,6 +64,16 @@ Macaps 不需要安装，关闭或移动包含 macaps.exe 的文件夹不会影�
 日志按天滚动保存，最多保留最近 5 个日志文件。
 
 如果按键没有反应：确认任务栏托盘区中存在 Macaps 图标，右键选择 Restart，重新启动程序。
+
+
+设置文件
+--------
+
+长按阈值保存在：
+
+  %LOCALAPPDATA%\macaps\settings\settings.txt
+
+该文件保存一个受支持的毫秒值：250、300、350 或 400。
 
 
 文件说明

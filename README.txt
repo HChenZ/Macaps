@@ -1,4 +1,4 @@
-Macaps-0.1.1
+Macaps-0.2.0
 ============
 
 Macaps 是一款 Windows 工具，用于扩展 CapsLock 键的按键功能：

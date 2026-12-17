@@ -2,6 +2,7 @@
 
 mod autostart;
 mod logging;
+mod scheduled_task;
 mod settings;
 mod single_instance;
 mod tray;
@@ -302,7 +303,7 @@ fn main() {
                         }
                     }
 
-                    // muda 在 Windows 上会自动翻转勾选状态, 这里再以注册表真实状态为准同步一次
+                    // muda 在 Windows 上会自动翻转勾选状态, 这里再以计划任务真实状态为准同步一次
                     match autostart::is_autostart() {
                         Ok(actual) => tray.set_autostart_checked(actual),
                         Err(error) => {

@@ -21,7 +21,6 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, HRESULT, Interface};
 
-const TASK_DELAY: &str = "PT2S";
 const TASK_DESCRIPTION: &str = "Macaps: Auto-start on boot (Administrator privileges)";
 
 /// `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)`，用于识别“任务不存在”
@@ -94,7 +93,6 @@ pub fn register(exe: &Path) -> Result<(), Box<dyn Error>> {
         let logon: ILogonTrigger = trigger.cast()?;
         unsafe {
             logon.SetUserId(&BSTR::from(sid.as_str()))?;
-            logon.SetDelay(&BSTR::from(TASK_DELAY))?;
             trigger.SetEnabled(VARIANT_TRUE)?;
         }
 

@@ -24,7 +24,7 @@ Macaps 是一款用于 Windows 的轻量 CapsLock 增强工具，以实现与 ma
 
 ## 安装与运行
 
-从仓库的 Releases 页面下载最新的应用程序便携包解压即可。
+从仓库的 [Releases](https://github.com/HChenZ/Macaps/releases) 页面下载最新的应用程序便携包解压即可。
 
 1. 双击 `macaps-<version>/macaps.exe`。
 2. 首次启动时，根据 Windows 用户账户控制（UAC）提示授予管理员权限。
